@@ -89,6 +89,44 @@ def transcribe(video_path: str, model_size: str = "large-v2", language: str | No
     return str(srt_path)
 
 
+def _translate_batch(client, batch: list[str], gemini_model: str) -> list[str]:
+    """Translate a batch of SRT blocks, halving the chunk and retrying on block-count mismatch."""
+    prompt = (
+        "You are a professional subtitler translating film dialogue into Slovak.\n\n"
+        "Instructions:\n"
+        "- Translate ONLY the dialogue lines into natural, fluent Slovak as a native speaker would say them.\n"
+        "- Do NOT translate word-for-word. Prioritise natural Slovak phrasing and rhythm over literal accuracy.\n"
+        "- For archaic, regional, or uncommon words/expressions: infer meaning from context and render "
+        "the closest natural Slovak equivalent — preserve the register (formal/old-fashioned → elevated Slovak, "
+        "colloquial → colloquial Slovak).\n"
+        "- Preserve emotional tone: irony, tenderness, anger, etc. must come through in the Slovak.\n"
+        "- Keep translations concise — subtitles must be readable on screen.\n"
+        "- Do NOT alter index numbers or timestamps.\n"
+        "- Return ONLY the SRT text, no commentary, notes, or preamble.\n\n"
+        + "\n\n".join(batch)
+    )
+    response = client.models.generate_content(model=gemini_model, contents=prompt)
+    if not response.text:
+        result_blocks = []
+    else:
+        result_blocks = [b for b in response.text.strip().split("\n\n") if b.strip()]
+
+    if len(result_blocks) != len(batch):
+        if len(batch) <= 5:
+            finish = getattr(response.candidates[0], "finish_reason", "unknown") if response.candidates else "no candidates"
+            raise ValueError(
+                f"Block count mismatch at minimum chunk size: "
+                f"sent {len(batch)}, got {len(result_blocks)} back. "
+                f"Finish reason: {finish}"
+            )
+        mid = len(batch) // 2
+        print(f"  block count mismatch ({len(result_blocks)}/{len(batch)}) — retrying as two halves of {mid}")
+        return _translate_batch(client, batch[:mid], gemini_model) + \
+               _translate_batch(client, batch[mid:], gemini_model)
+
+    return result_blocks
+
+
 def translate(srt_path: str, gemini_model: str = "gemini-2.5-flash", chunk_size: int = 80) -> str:
     api_key = os.environ.get("GEMINI_API_KEY")
     if not api_key:
@@ -100,23 +138,7 @@ def translate(srt_path: str, gemini_model: str = "gemini-2.5-flash", chunk_size:
     translated: list[str] = []
     for i in range(0, len(blocks), chunk_size):
         batch = blocks[i : i + chunk_size]
-        raw = "\n\n".join(batch)
-        prompt = (
-            "Translate only the dialogue lines to Slovak. "
-            "Return identical SRT structure. "
-            "Do NOT alter index numbers or timestamps. "
-            "Return ONLY the SRT text, no commentary or preamble.\n\n"
-            + raw
-        )
-        response = client.models.generate_content(model=gemini_model, contents=prompt)
-        result_text = response.text.strip()
-        result_blocks = [b for b in result_text.split("\n\n") if b.strip()]
-        if len(result_blocks) != len(batch):
-            raise ValueError(
-                f"Chunk {i // chunk_size + 1}: sent {len(batch)} blocks, "
-                f"got {len(result_blocks)} back. Translation structure is broken."
-            )
-        translated.extend(result_blocks)
+        translated.extend(_translate_batch(client, batch, gemini_model))
         print(f"  translated blocks {i + 1}–{min(i + chunk_size, len(blocks))} / {len(blocks)}")
 
     sk_path = Path(srt_path).with_name(Path(srt_path).stem + "_sk.srt")
@@ -142,14 +164,24 @@ def burn(video_path: str, srt_path: str) -> str:
         )
         cmd = [
             "ffmpeg", "-y",
+            "-loglevel", "error",       # only real errors go to stderr (inherited → terminal)
             "-i", video_path,
             "-vf", f"subtitles=filename='{srt_str}'",
             "-c:a", "copy",
+            "-progress", "pipe:1",      # newline-delimited progress to stdout
+            "-nostats",
             str(out_path),
         ]
-        result = subprocess.run(cmd, capture_output=True, text=True)
-        if result.returncode != 0:
-            raise RuntimeError(f"ffmpeg failed:\n{result.stderr.strip()}")
+        # stderr is inherited so errors print directly; stdout is piped for progress
+        proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, text=True)
+        for line in proc.stdout:
+            if line.startswith("out_time="):
+                t = line.split("=")[1].strip()
+                print(f"\r  {t}", end="", flush=True)
+        print()
+        proc.wait()
+        if proc.returncode != 0:
+            raise RuntimeError("ffmpeg failed. See output above for details.")
     finally:
         tmp_srt.unlink(missing_ok=True)
     return str(out_path)

@@ -26,4 +26,12 @@ check:
 	uv run python -c "from main import _check_deps; _check_deps(); print('All dependencies OK')"
 
 run:
-	uv run main.py "$(URL)" $(ARGS)
+	uv run main.py "$(URL)" \
+		$(if $(LANGUAGE),--language $(LANGUAGE)) \
+		$(if $(MODEL),--model $(MODEL)) \
+		$(if $(GEMINI_MODEL),--gemini-model $(GEMINI_MODEL)) \
+		$(if $(MAX_SIZE),--max-size $(MAX_SIZE)) \
+		$(if $(INTERACTIVE),--interactive) \
+		$(if $(FORCE),--force) \
+		$(if $(KEEP_SRT),--keep-srt) \
+		$(ARGS)
