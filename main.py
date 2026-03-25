@@ -125,19 +125,28 @@ def translate(srt_path: str, gemini_model: str = "gemini-2.5-flash", chunk_size:
 
 
 def burn(video_path: str, srt_path: str) -> str:
+    import shutil
     out_path = Path(video_path).with_name(Path(video_path).stem + "_sk.mp4")
-    # ffmpeg needs the srt path escaped for the subtitles filter on some platforms
-    escaped = str(Path(srt_path).resolve()).replace("\\", "/").replace(":", "\\:")
-    cmd = [
-        "ffmpeg", "-y",
-        "-i", video_path,
-        "-vf", f"subtitles={escaped}",
-        "-c:a", "copy",
-        str(out_path),
-    ]
-    result = subprocess.run(cmd, capture_output=True, text=True)
-    if result.returncode != 0:
-        raise RuntimeError(f"ffmpeg failed:\n{result.stderr.strip()}")
+    # ffmpeg's subtitles filter parser chokes on spaces in paths regardless of
+    # escaping — copy the SRT to a guaranteed space-free temp path
+    tmp_srt = Path(tempfile.mktemp(suffix=".srt"))
+    shutil.copy2(srt_path, tmp_srt)
+    try:
+        # ffmpeg 8.x filter parser requires filename= key with single-quoted path
+        # to prevent the path from being parsed as filter key=value options
+        srt_str = str(tmp_srt).replace("'", "\\'")
+        cmd = [
+            "ffmpeg", "-y",
+            "-i", video_path,
+            "-vf", f"subtitles=filename='{srt_str}'",
+            "-c:a", "copy",
+            str(out_path),
+        ]
+        result = subprocess.run(cmd, capture_output=True, text=True)
+        if result.returncode != 0:
+            raise RuntimeError(f"ffmpeg failed:\n{result.stderr.strip()}")
+    finally:
+        tmp_srt.unlink(missing_ok=True)
     return str(out_path)
 
 
@@ -172,6 +181,37 @@ def _skip_or_run(label: str, out_path: Path, force: bool, fn):
 
 
 # ---------------------------------------------------------------------------
+# Dependency check
+# ---------------------------------------------------------------------------
+
+def _check_deps():
+    import shutil
+    errors = []
+
+    if not shutil.which("yt-dlp"):
+        errors.append("yt-dlp not found on PATH  →  brew install yt-dlp")
+
+    if not shutil.which("ffmpeg"):
+        errors.append("ffmpeg not found on PATH  →  brew install ffmpeg-full")
+    else:
+        result = subprocess.run(["ffmpeg", "-filters"], capture_output=True, text=True)
+        if "subtitles" not in result.stdout:
+            errors.append(
+                "ffmpeg is missing the subtitles filter (requires libass)  →  "
+                "brew uninstall ffmpeg && brew install ffmpeg-full"
+            )
+
+    if not os.environ.get("GEMINI_API_KEY"):
+        errors.append("GEMINI_API_KEY not set  →  add it to ~/.env")
+
+    if errors:
+        print("Missing dependencies:", file=sys.stderr)
+        for e in errors:
+            print(f"  • {e}", file=sys.stderr)
+        sys.exit(1)
+
+
+# ---------------------------------------------------------------------------
 # main
 # ---------------------------------------------------------------------------
 
@@ -189,6 +229,7 @@ def main():
     parser.add_argument("--gemini-model", default="gemini-2.5-flash", help="Gemini model for translation (default: gemini-2.5-flash)")
     parser.add_argument("--keep-srt", action="store_true", help="Keep intermediate .srt files after burn-in")
     args = parser.parse_args()
+    _check_deps()
 
     try:
         # [1/4] Download

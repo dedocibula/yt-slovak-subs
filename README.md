@@ -9,7 +9,8 @@ YouTube URL → yt-dlp → faster-whisper → Gemini → ffmpeg → video_sk.mp4
 ## Prerequisites
 
 - [uv](https://docs.astral.sh/uv/getting-started/installation/) — Python package manager
-- [ffmpeg](https://ffmpeg.org/download.html) — must be on your `PATH`
+- **ffmpeg-full** (requires libass for subtitle burn-in): `brew install ffmpeg-full`
+- **yt-dlp**: `brew install yt-dlp`
 - A Gemini API key in `~/.env`:
 
 ```

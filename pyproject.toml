@@ -12,6 +12,10 @@ dependencies = [
 [project.scripts]
 yt-slovak-subs = "main:main"
 
+# System dependencies (not installable via uv — must be on PATH):
+#   brew install ffmpeg-full   (libass required for subtitle burn-in)
+#   brew install yt-dlp
+
 [build-system]
 requires = ["hatchling"]
 build-backend = "hatchling.build"
