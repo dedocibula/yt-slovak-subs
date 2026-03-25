@@ -1,0 +1,14 @@
+# Output
+output/
+
+# Python
+__pycache__/
+*.py[cod]
+*.pyo
+.venv/
+
+# uv
+uv.lock
+
+# Whisper model cache
+~/.cache/huggingface/

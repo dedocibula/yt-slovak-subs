@@ -1,0 +1,244 @@
+import argparse
+import os
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
+
+from dotenv import load_dotenv
+from faster_whisper import WhisperModel
+from google import genai
+
+load_dotenv(Path.home() / ".env")
+
+
+# ---------------------------------------------------------------------------
+# Pipeline stages
+# ---------------------------------------------------------------------------
+
+def download(url: str, out_dir: str, max_size: str | None = None) -> str:
+    Path(out_dir).mkdir(parents=True, exist_ok=True)
+
+    # yt-dlp writes its final path here after the merge step
+    path_file = Path(tempfile.mktemp(suffix=".txt"))
+
+    cmd = [
+        "yt-dlp",
+        "-f", "bestvideo+bestaudio",
+        "--merge-output-format", "mp4",
+        "-o", str(Path(out_dir) / "%(title)s.%(ext)s"),
+        "--print-to-file", f"after_move:%(filepath)s", str(path_file),
+    ]
+    if max_size:
+        cmd += ["--max-filesize", max_size]
+    cmd.append(url)
+
+    # stderr is piped so we can parse error messages; stdout is inherited so
+    # yt-dlp's native progress output renders directly in the terminal
+    proc = subprocess.Popen(cmd, stderr=subprocess.PIPE, text=True)
+    stderr_lines: list[str] = []
+    for line in proc.stderr:
+        print(line, end="", file=sys.stderr, flush=True)   # display live
+        stderr_lines.append(line)
+    proc.wait()
+
+    if proc.returncode != 0:
+        stderr = "".join(stderr_lines)
+        if any(p in stderr for p in ("Video unavailable", "Private video", "has been removed")):
+            raise RuntimeError("Video is unavailable, private, or has been removed.")
+        if "not available in your country" in stderr:
+            raise RuntimeError("Video is geo-blocked in your region.")
+        if "File is larger than" in stderr:
+            raise RuntimeError(f"Video exceeds size limit ({max_size}). Use --max-size to adjust.")
+        raise RuntimeError("Download failed. See output above for details.")
+
+    if path_file.exists():
+        downloaded = path_file.read_text().strip()
+        path_file.unlink(missing_ok=True)
+        if downloaded and Path(downloaded).exists():
+            return downloaded
+
+    # Fallback: find the newest mp4 in out_dir
+    mp4s = sorted(Path(out_dir).glob("*.mp4"), key=lambda p: p.stat().st_mtime, reverse=True)
+    if not mp4s:
+        raise RuntimeError("Download appeared to succeed but no .mp4 found in output directory.")
+    return str(mp4s[0])
+
+
+def transcribe(video_path: str, model_size: str = "large-v2", language: str | None = None) -> str:
+    model = WhisperModel(model_size, device="auto")
+    segments, _ = model.transcribe(
+        video_path,
+        language=language,
+        beam_size=5,
+        vad_filter=True,
+        vad_parameters={"min_silence_duration_ms": 500},
+    )
+
+    srt_path = Path(video_path).with_suffix(".srt")
+    with open(srt_path, "w", encoding="utf-8") as f:
+        for i, seg in enumerate(segments, start=1):
+            start = _fmt_timestamp(seg.start)
+            end = _fmt_timestamp(seg.end)
+            f.write(f"{i}\n{start} --> {end}\n{seg.text.strip()}\n\n")
+
+    return str(srt_path)
+
+
+def translate(srt_path: str, chunk_size: int = 80) -> str:
+    api_key = os.environ.get("GEMINI_API_KEY")
+    if not api_key:
+        raise RuntimeError("GEMINI_API_KEY not set in ~/.env")
+    client = genai.Client(api_key=api_key)
+    text = Path(srt_path).read_text(encoding="utf-8")
+    blocks = [b for b in text.split("\n\n") if b.strip()]
+
+    translated: list[str] = []
+    for i in range(0, len(blocks), chunk_size):
+        batch = blocks[i : i + chunk_size]
+        raw = "\n\n".join(batch)
+        prompt = (
+            "Translate only the dialogue lines to Slovak. "
+            "Return identical SRT structure. "
+            "Do NOT alter index numbers or timestamps. "
+            "Return ONLY the SRT text, no commentary or preamble.\n\n"
+            + raw
+        )
+        response = client.models.generate_content(model="gemini-2.0-flash", contents=prompt)
+        result_text = response.text.strip()
+        result_blocks = [b for b in result_text.split("\n\n") if b.strip()]
+        if len(result_blocks) != len(batch):
+            raise ValueError(
+                f"Chunk {i // chunk_size + 1}: sent {len(batch)} blocks, "
+                f"got {len(result_blocks)} back. Translation structure is broken."
+            )
+        translated.extend(result_blocks)
+        print(f"  translated blocks {i + 1}–{min(i + chunk_size, len(blocks))} / {len(blocks)}")
+
+    sk_path = Path(srt_path).with_name(Path(srt_path).stem + "_sk.srt")
+    sk_path.write_text("\n\n".join(translated) + "\n", encoding="utf-8")
+    return str(sk_path)
+
+
+def burn(video_path: str, srt_path: str) -> str:
+    out_path = Path(video_path).with_name(Path(video_path).stem + "_sk.mp4")
+    # ffmpeg needs the srt path escaped for the subtitles filter on some platforms
+    escaped = str(Path(srt_path).resolve()).replace("\\", "/").replace(":", "\\:")
+    cmd = [
+        "ffmpeg", "-y",
+        "-i", video_path,
+        "-vf", f"subtitles={escaped}",
+        "-c:a", "copy",
+        str(out_path),
+    ]
+    result = subprocess.run(cmd, capture_output=True, text=True)
+    if result.returncode != 0:
+        raise RuntimeError(f"ffmpeg failed:\n{result.stderr.strip()}")
+    return str(out_path)
+
+
+# ---------------------------------------------------------------------------
+# Helpers
+# ---------------------------------------------------------------------------
+
+def _fmt_timestamp(seconds: float) -> str:
+    h = int(seconds // 3600)
+    m = int((seconds % 3600) // 60)
+    s = int(seconds % 60)
+    ms = int(round((seconds - int(seconds)) * 1000))
+    return f"{h:02d}:{m:02d}:{s:02d},{ms:03d}"
+
+
+def _ask(prompt: str) -> bool:
+    """Return True to continue, False to stop."""
+    try:
+        answer = input(prompt).strip().lower()
+    except (EOFError, KeyboardInterrupt):
+        return False
+    return answer in ("", "y", "yes")
+
+
+def _skip_or_run(label: str, out_path: Path, force: bool, fn):
+    """If out_path exists and not forced, offer to skip. Otherwise run fn()."""
+    if out_path.exists() and not force:
+        if _ask(f"  Found {out_path.name} — skip {label}? [Y/n]: "):
+            print(f"  Skipping — using existing {out_path.name}")
+            return str(out_path)
+    return fn()
+
+
+# ---------------------------------------------------------------------------
+# main
+# ---------------------------------------------------------------------------
+
+def main():
+    parser = argparse.ArgumentParser(
+        description="Download a YouTube video and burn in Slovak subtitles."
+    )
+    parser.add_argument("url", help="YouTube URL")
+    parser.add_argument("--out-dir", default="./output", help="Output directory (default: ./output)")
+    parser.add_argument("--model", default="large-v2", help="Whisper model size (default: large-v2)")
+    parser.add_argument("--language", default=None, help="Source language code, e.g. fr, en (default: auto-detect)")
+    parser.add_argument("--max-size", default=None, metavar="SIZE", help="Max video size for yt-dlp, e.g. 2G")
+    parser.add_argument("--interactive", action="store_true", help="Pause for review after transcription and translation")
+    parser.add_argument("--force", action="store_true", help="Re-run all phases even if intermediate files exist")
+    parser.add_argument("--keep-srt", action="store_true", help="Keep intermediate .srt files after burn-in")
+    args = parser.parse_args()
+
+    try:
+        # [1/4] Download
+        print("[1/4] Downloading...")
+        video_path = download(args.url, args.out_dir, max_size=args.max_size)
+        print(f"  Done → {video_path}")
+
+        # [2/4] Transcribe
+        print("[2/4] Transcribing...")
+        expected_srt = Path(video_path).with_suffix(".srt")
+        srt_path = _skip_or_run(
+            "transcription", expected_srt, args.force,
+            lambda: transcribe(video_path, args.model, args.language),
+        )
+        print(f"  Done → {srt_path}")
+
+        if args.interactive:
+            print(f"\n  Review: {srt_path}")
+            if not _ask("  Continue to translation? [Y/n]: "):
+                print("Stopped. Re-run to resume from translation.")
+                sys.exit(0)
+
+        # [3/4] Translate
+        print("[3/4] Translating...")
+        expected_sk = Path(srt_path).with_name(Path(srt_path).stem + "_sk.srt")
+        sk_path = _skip_or_run(
+            "translation", expected_sk, args.force,
+            lambda: translate(srt_path),
+        )
+        print(f"  Done → {sk_path}")
+
+        if args.interactive:
+            print(f"\n  Review: {sk_path}")
+            if not _ask("  Continue to burn-in? [Y/n]: "):
+                print("Stopped. Re-run to resume from burn-in.")
+                sys.exit(0)
+
+        # [4/4] Burn
+        print("[4/4] Burning subtitles...")
+        out_path = burn(video_path, sk_path)
+        print(f"  Done → {out_path}")
+
+        if not args.keep_srt:
+            for p in (srt_path, sk_path):
+                try:
+                    Path(p).unlink()
+                except OSError:
+                    pass
+
+        print(f"\nFinished: {out_path}")
+
+    except (RuntimeError, ValueError) as e:
+        print(f"\nError: {e}", file=sys.stderr)
+        sys.exit(1)
+
+
+if __name__ == "__main__":
+    main()

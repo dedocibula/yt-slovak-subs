@@ -1,0 +1,89 @@
+# yt-slovak-subs
+
+Downloads a YouTube video, transcribes it with Whisper, translates the subtitles to Slovak with Gemini, and burns them into the final `.mp4`.
+
+```
+YouTube URL → yt-dlp → faster-whisper → Gemini → ffmpeg → video_sk.mp4
+```
+
+## Prerequisites
+
+- [uv](https://docs.astral.sh/uv/getting-started/installation/) — Python package manager
+- [ffmpeg](https://ffmpeg.org/download.html) — must be on your `PATH`
+- A Gemini API key in `~/.env`:
+
+```
+GEMINI_API_KEY=your_key_here
+```
+
+## Setup
+
+```bash
+git clone <repo>
+cd yt-slovak-subs
+uv sync
+```
+
+That's it. `uv sync` creates `.venv` and installs all dependencies.
+
+## Usage
+
+```bash
+uv run main.py <YouTube URL> [options]
+```
+
+### Options
+
+| Flag | Default | Description |
+|---|---|---|
+| `--out-dir PATH` | `./output` | Where to save all output files |
+| `--model SIZE` | `large-v2` | Whisper model: `tiny`, `base`, `small`, `medium`, `large-v2` |
+| `--language CODE` | auto-detect | Source language: `fr`, `en`, etc. |
+| `--max-size SIZE` | none | Reject videos larger than this, e.g. `2G`, `500M` |
+| `--interactive` | off | Pause after transcription and translation for manual review |
+| `--force` | off | Re-run all phases even if intermediate files already exist |
+| `--keep-srt` | off | Keep the `.srt` files after burn-in |
+
+### Examples
+
+```bash
+# Basic — auto-detect language, large-v2 model
+uv run main.py "https://youtu.be/..."
+
+# Archaic French film — lock language, pause to review each phase
+uv run main.py "https://youtu.be/..." --language fr --interactive
+
+# Quick test with a faster model
+uv run main.py "https://youtu.be/..." --model medium
+
+# Resume after a failed translation (reuses existing transcription)
+uv run main.py "https://youtu.be/..."
+# → "Found Le_Film.srt — skip transcription? [Y/n]"
+
+# Force everything to re-run from scratch
+uv run main.py "https://youtu.be/..." --force
+
+# Keep the .srt files for external use
+uv run main.py "https://youtu.be/..." --keep-srt
+```
+
+## Output
+
+All files land in `--out-dir` (default `./output`):
+
+```
+output/
+  Le_Film.mp4        ← downloaded video
+  Le_Film.srt        ← transcription (deleted unless --keep-srt)
+  Le_Film_sk.srt     ← Slovak translation (deleted unless --keep-srt)
+  Le_Film_sk.mp4     ← final video with burned-in subtitles
+```
+
+## Whisper model tradeoffs
+
+| Model | VRAM | Speed (CPU 50min) | Best for |
+|---|---|---|---|
+| `medium` | ~2 GB | ~25 min | Modern speech, fast iteration |
+| `large-v2` | ~5 GB (int8) | ~90 min | Archaic language, noisy audio |
+
+For old French films (pre-1970), `large-v2` is strongly recommended — `medium` struggles with archaic vocabulary and period-specific pronunciation.
