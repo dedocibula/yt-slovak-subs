@@ -74,7 +74,6 @@ uv run main.py <YouTube URL> [options]
 | `--interactive` | off | Pause after transcription and translation for manual review |
 | `--force` | off | Re-run all phases even if intermediate files already exist |
 | `--gemini-model MODEL` | `gemini-2.5-flash` | Gemini model for translation |
-| `--keep-srt` | off | Keep the `.srt` files after burn-in |
 
 ### Examples
 
@@ -95,8 +94,6 @@ uv run main.py "https://youtu.be/..."
 # Force everything to re-run from scratch
 uv run main.py "https://youtu.be/..." --force
 
-# Keep the .srt files for external use
-uv run main.py "https://youtu.be/..." --keep-srt
 ```
 
 ## Output
@@ -106,8 +103,8 @@ All files land in `--out-dir` (default `./output`):
 ```
 output/
   Le_Film.mp4        ← downloaded video
-  Le_Film.srt        ← transcription (deleted unless --keep-srt)
-  Le_Film_sk.srt     ← Slovak translation (deleted unless --keep-srt)
+  Le_Film.srt        ← transcription
+  Le_Film_sk.srt     ← Slovak translation
   Le_Film_sk.mp4     ← final video with burned-in subtitles
 ```
 

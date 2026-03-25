@@ -89,42 +89,42 @@ def transcribe(video_path: str, model_size: str = "large-v2", language: str | No
     return str(srt_path)
 
 
-def _translate_batch(client, batch: list[str], gemini_model: str) -> list[str]:
-    """Translate a batch of SRT blocks, halving the chunk and retrying on block-count mismatch."""
+def _translate_batch(client, texts: list[str], gemini_model: str) -> list[str]:
+    """Translate a batch of subtitle texts, halving the chunk and retrying on count mismatch."""
     prompt = (
         "You are a professional subtitler translating film dialogue into Slovak.\n\n"
         "Instructions:\n"
-        "- Translate ONLY the dialogue lines into natural, fluent Slovak as a native speaker would say them.\n"
+        "- Translate each subtitle text into natural, fluent Slovak as a native speaker would say it.\n"
         "- Do NOT translate word-for-word. Prioritise natural Slovak phrasing and rhythm over literal accuracy.\n"
         "- For archaic, regional, or uncommon words/expressions: infer meaning from context and render "
         "the closest natural Slovak equivalent — preserve the register (formal/old-fashioned → elevated Slovak, "
         "colloquial → colloquial Slovak).\n"
         "- Preserve emotional tone: irony, tenderness, anger, etc. must come through in the Slovak.\n"
         "- Keep translations concise — subtitles must be readable on screen.\n"
-        "- Do NOT alter index numbers or timestamps.\n"
-        "- Return ONLY the SRT text, no commentary, notes, or preamble.\n\n"
-        + "\n\n".join(batch)
+        "- Each entry is separated by a blank line. Return the same number of entries in the same order.\n"
+        "- Return ONLY the translated texts separated by blank lines, no commentary or preamble.\n\n"
+        + "\n\n".join(texts)
     )
     response = client.models.generate_content(model=gemini_model, contents=prompt)
     if not response.text:
-        result_blocks = []
+        result_texts = []
     else:
-        result_blocks = [b for b in response.text.strip().split("\n\n") if b.strip()]
+        result_texts = [b for b in response.text.strip().split("\n\n") if b.strip()]
 
-    if len(result_blocks) != len(batch):
-        if len(batch) <= 5:
+    if len(result_texts) != len(texts):
+        if len(texts) <= 5:
             finish = getattr(response.candidates[0], "finish_reason", "unknown") if response.candidates else "no candidates"
             raise ValueError(
-                f"Block count mismatch at minimum chunk size: "
-                f"sent {len(batch)}, got {len(result_blocks)} back. "
+                f"Text count mismatch at minimum chunk size: "
+                f"sent {len(texts)}, got {len(result_texts)} back. "
                 f"Finish reason: {finish}"
             )
-        mid = len(batch) // 2
-        print(f"  block count mismatch ({len(result_blocks)}/{len(batch)}) — retrying as two halves of {mid}")
-        return _translate_batch(client, batch[:mid], gemini_model) + \
-               _translate_batch(client, batch[mid:], gemini_model)
+        mid = len(texts) // 2
+        print(f"  count mismatch ({len(result_texts)}/{len(texts)}) — retrying as two halves of {mid}")
+        return _translate_batch(client, texts[:mid], gemini_model) + \
+               _translate_batch(client, texts[mid:], gemini_model)
 
-    return result_blocks
+    return result_texts
 
 
 def translate(srt_path: str, gemini_model: str = "gemini-2.5-flash", chunk_size: int = 80) -> str:
@@ -132,17 +132,33 @@ def translate(srt_path: str, gemini_model: str = "gemini-2.5-flash", chunk_size:
     if not api_key:
         raise RuntimeError("GEMINI_API_KEY not set in ~/.env")
     client = genai.Client(api_key=api_key)
-    text = Path(srt_path).read_text(encoding="utf-8")
-    blocks = [b for b in text.split("\n\n") if b.strip()]
+    raw = Path(srt_path).read_text(encoding="utf-8")
 
-    translated: list[str] = []
-    for i in range(0, len(blocks), chunk_size):
-        batch = blocks[i : i + chunk_size]
-        translated.extend(_translate_batch(client, batch, gemini_model))
-        print(f"  translated blocks {i + 1}–{min(i + chunk_size, len(blocks))} / {len(blocks)}")
+    # Parse SRT into structured records; timestamps are never sent to Gemini
+    records: list[tuple[str, str, str]] = []  # (index_line, timestamp_line, text)
+    for block in raw.strip().split("\n\n"):
+        block = block.strip()
+        if not block:
+            continue
+        parts = block.split("\n", 2)
+        if len(parts) < 3:
+            continue
+        records.append((parts[0], parts[1], parts[2]))
 
+    texts = [text for _, _, text in records]
+    translated_texts: list[str] = []
+    for i in range(0, len(texts), chunk_size):
+        batch = texts[i : i + chunk_size]
+        translated_texts.extend(_translate_batch(client, batch, gemini_model))
+        print(f"  translated blocks {i + 1}–{min(i + chunk_size, len(texts))} / {len(texts)}")
+
+    # Reassemble using original index numbers and timestamps
+    sk_blocks = [
+        f"{idx}\n{ts}\n{translated}"
+        for (idx, ts, _), translated in zip(records, translated_texts)
+    ]
     sk_path = Path(srt_path).with_name(Path(srt_path).stem + "_sk.srt")
-    sk_path.write_text("\n\n".join(translated) + "\n", encoding="utf-8")
+    sk_path.write_text("\n\n".join(sk_blocks) + "\n", encoding="utf-8")
     return str(sk_path)
 
 
@@ -264,7 +280,6 @@ def main():
     parser.add_argument("--interactive", action="store_true", help="Pause for review after transcription and translation")
     parser.add_argument("--force", action="store_true", help="Re-run all phases even if intermediate files exist")
     parser.add_argument("--gemini-model", default="gemini-2.5-flash", help="Gemini model for translation (default: gemini-2.5-flash)")
-    parser.add_argument("--keep-srt", action="store_true", help="Keep intermediate .srt files after burn-in")
     args = parser.parse_args()
     _check_deps()
 
@@ -314,13 +329,6 @@ def main():
         print("[4/4] Burning subtitles...")
         out_path = burn(video_path, sk_path)
         print(f"  Done → {out_path}")
-
-        if not args.keep_srt:
-            for p in (srt_path, sk_path):
-                try:
-                    Path(p).unlink()
-                except OSError:
-                    pass
 
         print(f"\nFinished: {out_path}")
 

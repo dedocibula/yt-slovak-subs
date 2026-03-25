@@ -33,5 +33,4 @@ run:
 		$(if $(MAX_SIZE),--max-size $(MAX_SIZE)) \
 		$(if $(INTERACTIVE),--interactive) \
 		$(if $(FORCE),--force) \
-		$(if $(KEEP_SRT),--keep-srt) \
 		$(ARGS)
