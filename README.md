@@ -9,8 +9,6 @@ YouTube URL → yt-dlp → faster-whisper → Gemini → ffmpeg → video_sk.mp4
 ## Prerequisites
 
 - [uv](https://docs.astral.sh/uv/getting-started/installation/) — Python package manager
-- **ffmpeg-full** (requires libass for subtitle burn-in): `brew install ffmpeg-full`
-- **yt-dlp**: `brew install yt-dlp`
 - A Gemini API key in `~/.env`:
 
 ```
@@ -19,20 +17,45 @@ GEMINI_API_KEY=your_key_here
 
 ## Setup
 
-```bash
-# 1. System dependencies
-brew install ffmpeg-full yt-dlp
+### macOS / Linux
 
-# 2. Python dependencies
+```bash
+# Install uv if not already present (macOS)
+brew install uv
+
 git clone <repo>
 cd yt-slovak-subs
-uv sync
-
-# 3. Pre-download Whisper model (one-time, ~3GB for large-v2, happens silently otherwise)
-uv run python -c "from faster_whisper import WhisperModel; WhisperModel('large-v2')"
+make setup
 ```
 
-Add your Gemini API key to `~/.env` — the tool checks for it on every run.
+`make setup` installs system dependencies (`ffmpeg-full`, `yt-dlp`), runs `uv sync`, and pre-downloads the Whisper model. On Linux it uses `apt` or `dnf` automatically.
+
+### Windows
+
+Install [uv](https://docs.astral.sh/uv/getting-started/installation/), then:
+
+```powershell
+git clone <repo>
+cd yt-slovak-subs
+.\setup.ps1
+```
+
+WSL is also supported — follow the Linux path above inside WSL.
+
+### All platforms
+
+Add your Gemini API key to `~/.env`:
+
+```
+GEMINI_API_KEY=your_key_here
+```
+
+Verify everything is ready:
+
+```bash
+make check   # macOS/Linux
+uv run python -c "from main import _check_deps; _check_deps(); print('All OK')"   # Windows
+```
 
 ## Usage
 
@@ -95,4 +118,3 @@ output/
 | `medium` | ~2 GB | ~25 min | Modern speech, fast iteration |
 | `large-v2` | ~5 GB (int8) | ~90 min | Archaic language, noisy audio |
 
-For old French films (pre-1970), `large-v2` is strongly recommended — `medium` struggles with archaic vocabulary and period-specific pronunciation.

@@ -134,7 +134,12 @@ def burn(video_path: str, srt_path: str) -> str:
     try:
         # ffmpeg 8.x filter parser requires filename= key with single-quoted path
         # to prevent the path from being parsed as filter key=value options
-        srt_str = str(tmp_srt).replace("'", "\\'")
+        srt_str = (
+            str(tmp_srt)
+            .replace("\\", "/")   # Windows backslashes → forward slashes
+            .replace(":", "\\:")  # Drive letter colon on Windows (C: → C\:)
+            .replace("'", "\\'")  # Single quotes
+        )
         cmd = [
             "ffmpeg", "-y",
             "-i", video_path,
@@ -236,6 +241,12 @@ def main():
         print("[1/4] Downloading...")
         video_path = download(args.url, args.out_dir, max_size=args.max_size)
         print(f"  Done → {video_path}")
+
+        if args.interactive:
+            print(f"\n  Review: {video_path}")
+            if not _ask("  Continue to transcription? [Y/n]: "):
+                print("Stopped. Re-run to resume from transcription.")
+                sys.exit(0)
 
         # [2/4] Transcribe
         print("[2/4] Transcribing...")
