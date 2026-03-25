@@ -20,12 +20,19 @@ GEMINI_API_KEY=your_key_here
 ## Setup
 
 ```bash
+# 1. System dependencies
+brew install ffmpeg-full yt-dlp
+
+# 2. Python dependencies
 git clone <repo>
 cd yt-slovak-subs
 uv sync
+
+# 3. Pre-download Whisper model (one-time, ~3GB for large-v2, happens silently otherwise)
+uv run python -c "from faster_whisper import WhisperModel; WhisperModel('large-v2')"
 ```
 
-That's it. `uv sync` creates `.venv` and installs all dependencies.
+Add your Gemini API key to `~/.env` — the tool checks for it on every run.
 
 ## Usage
 
