@@ -66,7 +66,9 @@ def download(url: str, out_dir: str, max_size: str | None = None) -> str:
 
 
 def transcribe(video_path: str, model_size: str = "large-v2", language: str | None = None) -> str:
+    print(f"  Loading Whisper model '{model_size}'...", flush=True)
     model = WhisperModel(model_size, device="auto")
+    print("  Transcribing...", flush=True)
     segments, _ = model.transcribe(
         video_path,
         language=language,
@@ -81,11 +83,13 @@ def transcribe(video_path: str, model_size: str = "large-v2", language: str | No
             start = _fmt_timestamp(seg.start)
             end = _fmt_timestamp(seg.end)
             f.write(f"{i}\n{start} --> {end}\n{seg.text.strip()}\n\n")
+            print(f"\r  [{start} → {end}] {seg.text.strip()[:60]}", end="", flush=True)
+    print()  # newline after last segment
 
     return str(srt_path)
 
 
-def translate(srt_path: str, chunk_size: int = 80) -> str:
+def translate(srt_path: str, gemini_model: str = "gemini-2.5-flash", chunk_size: int = 80) -> str:
     api_key = os.environ.get("GEMINI_API_KEY")
     if not api_key:
         raise RuntimeError("GEMINI_API_KEY not set in ~/.env")
@@ -104,7 +108,7 @@ def translate(srt_path: str, chunk_size: int = 80) -> str:
             "Return ONLY the SRT text, no commentary or preamble.\n\n"
             + raw
         )
-        response = client.models.generate_content(model="gemini-2.0-flash", contents=prompt)
+        response = client.models.generate_content(model=gemini_model, contents=prompt)
         result_text = response.text.strip()
         result_blocks = [b for b in result_text.split("\n\n") if b.strip()]
         if len(result_blocks) != len(batch):
@@ -182,6 +186,7 @@ def main():
     parser.add_argument("--max-size", default=None, metavar="SIZE", help="Max video size for yt-dlp, e.g. 2G")
     parser.add_argument("--interactive", action="store_true", help="Pause for review after transcription and translation")
     parser.add_argument("--force", action="store_true", help="Re-run all phases even if intermediate files exist")
+    parser.add_argument("--gemini-model", default="gemini-2.5-flash", help="Gemini model for translation (default: gemini-2.5-flash)")
     parser.add_argument("--keep-srt", action="store_true", help="Keep intermediate .srt files after burn-in")
     args = parser.parse_args()
 
@@ -211,7 +216,7 @@ def main():
         expected_sk = Path(srt_path).with_name(Path(srt_path).stem + "_sk.srt")
         sk_path = _skip_or_run(
             "translation", expected_sk, args.force,
-            lambda: translate(srt_path),
+            lambda: translate(srt_path, args.gemini_model),
         )
         print(f"  Done → {sk_path}")
 

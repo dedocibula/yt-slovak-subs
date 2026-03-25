@@ -42,6 +42,7 @@ uv run main.py <YouTube URL> [options]
 | `--max-size SIZE` | none | Reject videos larger than this, e.g. `2G`, `500M` |
 | `--interactive` | off | Pause after transcription and translation for manual review |
 | `--force` | off | Re-run all phases even if intermediate files already exist |
+| `--gemini-model MODEL` | `gemini-2.5-flash` | Gemini model for translation |
 | `--keep-srt` | off | Keep the `.srt` files after burn-in |
 
 ### Examples
@@ -50,8 +51,8 @@ uv run main.py <YouTube URL> [options]
 # Basic — auto-detect language, large-v2 model
 uv run main.py "https://youtu.be/..."
 
-# Archaic French film — lock language, pause to review each phase
-uv run main.py "https://youtu.be/..." --language fr --interactive
+# Archaic French film — best quality model, pause to review each phase
+uv run main.py "https://youtu.be/..." --language fr --gemini-model gemini-2.5-pro --interactive
 
 # Quick test with a faster model
 uv run main.py "https://youtu.be/..." --model medium
