@@ -1,3 +1,4 @@
+Before doing anything else, read docs/claude-corrections.md.
 # Project
 ## Tech Stack
 - (fill in after first prompt)
